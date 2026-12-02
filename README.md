@@ -45,8 +45,8 @@ The client runs on `http://localhost:5173`, the API on `http://localhost:5000`.
 
 - WebRTC uses STUN only — add a TURN server (e.g. Twilio, coturn) for reliable NAT traversal in production.
 - Editor sync is last-write-wins broadcast, not operational transform/CRDT — fine for 2-6 people, will conflict under heavy concurrent typing at scale.
-- No automated tests yet (unit/integration/e2e).
-- No rate limiting on the socket layer (only REST is rate-limited).
+- Client unit tests cover invite redirects. Automated production media/device and multi-user regression tests are not yet configured.
+- Socket and REST rate limits are process-local; review shared limits before scaling horizontally.
 - Judge0 free tier has strict rate limits — swap for a paid tier or self-hosted instance for real traffic.
 - No avatar upload — profile editing is name-only.
 - No pagination on meeting/message lists.
@@ -57,3 +57,9 @@ The client runs on `http://localhost:5173`, the API on `http://localhost:5000`.
 - **Mobile meeting room**: the code editor and chat panel were `hidden md:flex` — completely unreachable on phones. They now render as a full-screen overlay on mobile and a side panel on desktop. The toolbar also scrolls horizontally instead of overflowing on narrow screens.
 - **Screen share**: previously only requested the display stream and flipped UI state without touching the call. It now actually replaces the outgoing video track on every peer connection (`RTCRtpSender.replaceTrack`), shows the shared screen in your own preview tile, and reverts to the camera automatically — both on toolbar click and when the user hits the browser's native "Stop sharing" control.
 - **Remote cursors**: the `cursor-change` socket event existed but nothing rendered it. Cursor position is now broadcast (throttled to ~80ms) and rendered in Monaco as a colored line + name label per collaborator, cleaned up when they leave.
+
+## Meeting entry and connection checks
+
+Open a meeting invite while signed out to verify the same invite is kept through login or account creation. Denying camera or microphone access must not prevent joining or using the editor and chat; unavailable controls stay disabled. The session reconnects and rejoins the room after an interrupted connection. A missing or ended room has a visible error and a return link instead of a silent redirect.
+
+Client unit checks: `cd client && npm test`. Build the frontend with the existing deployment API and Socket.IO environment settings. Authenticated browser smoke tests should use an isolated test backend and synthetic accounts, not live user rooms.

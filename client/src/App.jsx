@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import { Routes, Route } from 'react-router-dom';
 import Landing from './pages/Landing.jsx';
 import Login from './pages/Login.jsx';
@@ -5,9 +6,10 @@ import Register from './pages/Register.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Meetings from './pages/Meetings.jsx';
 import Profile from './pages/Profile.jsx';
-import MeetingRoom from './pages/MeetingRoom.jsx';
 import DashboardLayout from './components/layout/DashboardLayout.jsx';
 import ProtectedRoute from './routes/ProtectedRoute.jsx';
+
+const MeetingRoom = lazy(() => import('./pages/MeetingRoom.jsx'));
 
 export default function App() {
   return (
@@ -17,7 +19,7 @@ export default function App() {
       <Route path="/register" element={<Register />} />
 
       <Route element={<ProtectedRoute />}>
-        <Route path="/meeting/:roomId" element={<MeetingRoom />} />
+        <Route path="/meeting/:roomId" element={<Suspense fallback={<p role="status" className="p-6 text-text-secondary">Loading meeting workspace…</p>}><MeetingRoom /></Suspense>} />
 
         <Route element={<DashboardLayout />}>
           <Route path="/dashboard" element={<Dashboard />} />

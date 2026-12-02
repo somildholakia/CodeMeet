@@ -32,10 +32,11 @@ function mergeMessages(existing, incoming) {
   );
 }
 
-export default function ChatPanel({ socket, roomId, currentUser }) {
+export default function ChatPanel({ socket, roomId, currentUser, roomReady }) {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
   const [typingUser, setTypingUser] = useState(null);
+  const [historyState, setHistoryState] = useState('loading');
   const scrollRef = useRef(null);
   const typingTimeoutRef = useRef(null);
 
@@ -45,6 +46,7 @@ export default function ChatPanel({ socket, roomId, currentUser }) {
     api.get(`/messages/${roomId}`)
       .then(({ data }) => {
         if (!cancelled) {
+          setHistoryState('ready');
           setMessages((previous) =>
             mergeMessages(
               previous,
@@ -60,7 +62,7 @@ export default function ChatPanel({ socket, roomId, currentUser }) {
         }
       })
       .catch(() => {
-        if (!cancelled) setMessages((previous) => previous);
+        if (!cancelled) setHistoryState('error');
       });
 
     if (!socket) return () => { cancelled = true; };
@@ -84,13 +86,17 @@ export default function ChatPanel({ socket, roomId, currentUser }) {
   }, [socket, roomId]);
 
   useEffect(() => {
+    if (!roomReady) setTypingUser(null);
+  }, [roomReady]);
+
+  useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' });
   }, [messages]);
 
   const handleSend = (e) => {
     e.preventDefault();
     const trimmed = text.trim();
-    if (!trimmed || !socket?.connected) return;
+    if (!trimmed || !roomReady || !socket?.connected) return;
 
     socket.emit('send-message', { roomId, message: { text: trimmed } });
     setText('');
@@ -101,18 +107,19 @@ export default function ChatPanel({ socket, roomId, currentUser }) {
   const handleTypingChange = (e) => {
     const nextText = e.target.value.slice(0, 2000);
     setText(nextText);
-    socket?.emit('typing', { roomId, isTyping: Boolean(nextText.trim()) });
+    if (!roomReady || !socket?.connected) return;
+    socket.emit('typing', { roomId, isTyping: Boolean(nextText.trim()) });
     clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => {
-      socket?.emit('typing', { roomId, isTyping: false });
+      if (socket?.connected) socket.emit('typing', { roomId, isTyping: false });
     }, 1500);
   };
 
   return (
     <div className="flex h-full flex-col bg-white">
-      <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto p-3">
+      <div ref={scrollRef} role="log" aria-label="Meeting messages" className="flex-1 space-y-3 overflow-y-auto p-3">
         {messages.length === 0 && (
-          <p className="text-center text-xs text-text-muted">No messages yet — say hi!</p>
+          <p className="text-center text-xs text-text-muted">{historyState==='loading' ? 'Loading messages…' : historyState==='error' ? 'Previous messages could not be loaded.' : 'No messages yet. Say hi!'}</p>
         )}
         {messages.map((m, i) => {
           const isSelf = m.senderId === currentUser.id;
@@ -124,8 +131,8 @@ export default function ChatPanel({ socket, roomId, currentUser }) {
               <p
                 className={
                   isSelf
-                    ? 'ml-auto mt-1 inline-block max-w-[85%] rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-left text-sm text-white shadow-sm shadow-[#f45d3e]/10'
-                    : 'mt-1 inline-block max-w-[85%] rounded-2xl rounded-tl-sm bg-[#f2ece4] px-3.5 py-2 text-sm text-text'
+                    ? 'ml-auto mt-1 inline-block max-w-[85%] break-words rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-left text-sm text-white shadow-sm shadow-[#f45d3e]/10'
+                    : 'mt-1 inline-block max-w-[85%] break-words rounded-2xl rounded-tl-sm bg-[#f2ece4] px-3.5 py-2 text-sm text-text'
                 }
               >
                 {m.text}
@@ -135,11 +142,11 @@ export default function ChatPanel({ socket, roomId, currentUser }) {
         })}
       </div>
 
-      {typingUser && <p className="px-3 pb-1 text-xs text-text-muted">{typingUser} is typing…</p>}
+      {typingUser && <p className="px-3 pb-1 text-xs text-text-muted" role="status">{typingUser} is typing…</p>}
 
       <form onSubmit={handleSend} className="flex gap-2 border-t border-[#eee4d8] bg-[#fffaf4] p-3">
-        <Input placeholder="Type a message" value={text} onChange={handleTypingChange} maxLength={2000} />
-        <Button type="submit" size="sm" disabled={!socket?.connected}>
+        <Input aria-label="Message" placeholder={roomReady ? "Type a message" : "Waiting for meeting connection…"} value={text} onChange={handleTypingChange} maxLength={2000} />
+        <Button type="submit" size="sm" disabled={!roomReady || !text.trim()} aria-label="Send message">
           <Send className="h-4 w-4" />
         </Button>
       </form>

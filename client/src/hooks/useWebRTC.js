@@ -20,6 +20,9 @@ export function useWebRTC(socket, roomId, localStream) {
   const peersRef = useRef({});
   const pendingIceRef = useRef({});
   const makingOfferRef = useRef({});
+  const receiveStreams = useRef({});
+  const localTracks = useRef({ audio: null, video: null });
+  const screenTrack = useRef(null);
 
   const removePeer = useCallback((socketId) => {
     const pc = peersRef.current[socketId];
@@ -32,6 +35,7 @@ export function useWebRTC(socket, roomId, localStream) {
       delete peersRef.current[socketId];
     }
 
+    delete receiveStreams.current[socketId];
     delete pendingIceRef.current[socketId];
     delete makingOfferRef.current[socketId];
 
@@ -52,15 +56,10 @@ export function useWebRTC(socket, roomId, localStream) {
       peersRef.current[socketId] = pc;
       pendingIceRef.current[socketId] = [];
 
-      localStream?.getTracks().forEach((track) => {
-        pc.addTrack(track, localStream);
-      });
-
       pc.ontrack = (event) => {
-        const [stream] = event.streams;
-        if (stream) {
-          setRemoteStreams((prev) => ({ ...prev, [socketId]: stream }));
-        }
+        const stream = receiveStreams.current[socketId] ||= new MediaStream();
+        if (!stream.getTrackById(event.track.id)) stream.addTrack(event.track);
+        setRemoteStreams((prev) => ({ ...prev, [socketId]: stream }));
       };
 
       pc.onicecandidate = ({ candidate }) => {
@@ -75,7 +74,7 @@ export function useWebRTC(socket, roomId, localStream) {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed') {
           pc.restartIce?.();
-        } else if (['disconnected', 'closed'].includes(pc.connectionState)) {
+        } else if (pc.connectionState === 'closed') {
           removePeer(socketId);
         }
       };
@@ -88,7 +87,7 @@ export function useWebRTC(socket, roomId, localStream) {
 
       return pc;
     },
-    [localStream, removePeer, socket]
+    [removePeer, socket]
   );
 
   const flushPendingIce = useCallback(async (socketId) => {
@@ -114,6 +113,10 @@ export function useWebRTC(socket, roomId, localStream) {
 
     makingOfferRef.current[socketId] = true;
     try {
+      if (pc.getTransceivers().length === 0) {
+        pc.addTransceiver(localTracks.current.audio || 'audio', { direction: 'sendrecv' });
+        pc.addTransceiver(screenTrack.current || localTracks.current.video || 'video', { direction: 'sendrecv' });
+      }
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       socket.emit('webrtc-offer', {
@@ -128,7 +131,7 @@ export function useWebRTC(socket, roomId, localStream) {
   }, [createPeer, socket]);
 
   useEffect(() => {
-    if (!socket || !localStream) return;
+    if (!socket || !roomId || !globalThis.RTCPeerConnection) return;
 
     const handleParticipants = (participants = []) => {
       participants.forEach((participant) => {
@@ -153,6 +156,12 @@ export function useWebRTC(socket, roomId, localStream) {
 
         await pc.setRemoteDescription(new RTCSessionDescription(offer));
         await flushPendingIce(from);
+        for (const transceiver of pc.getTransceivers()) {
+          const kind = transceiver.receiver.track.kind;
+          const track = kind === 'video' ? screenTrack.current || localTracks.current.video : localTracks.current.audio;
+          transceiver.direction = 'sendrecv';
+          if (track) await transceiver.sender.replaceTrack(track);
+        }
 
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
@@ -195,12 +204,15 @@ export function useWebRTC(socket, roomId, localStream) {
     };
 
     const handleUserLeft = ({ socketId }) => removePeer(socketId);
+    const handleDisconnect = () => Object.keys(peersRef.current).forEach(removePeer);
+
 
     socket.on('room-participants', handleParticipants);
     socket.on('webrtc-offer', handleOffer);
     socket.on('webrtc-answer', handleAnswer);
     socket.on('webrtc-ice-candidate', handleIceCandidate);
     socket.on('user-left', handleUserLeft);
+    socket.on('disconnect', handleDisconnect);
 
     return () => {
       socket.off('room-participants', handleParticipants);
@@ -208,21 +220,32 @@ export function useWebRTC(socket, roomId, localStream) {
       socket.off('webrtc-answer', handleAnswer);
       socket.off('webrtc-ice-candidate', handleIceCandidate);
       socket.off('user-left', handleUserLeft);
+      socket.off('disconnect', handleDisconnect);
 
       Object.keys(peersRef.current).forEach((id) => removePeer(id));
     };
-  }, [createAndSendOffer, createPeer, flushPendingIce, localStream, removePeer, socket]);
+  }, [createAndSendOffer, createPeer, flushPendingIce, removePeer, roomId, socket]);
 
-  const replaceVideoTrack = useCallback(async (newTrack) => {
-    await Promise.all(
-      Object.values(peersRef.current).map(async (pc) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-        if (sender) {
-          await sender.replaceTrack(newTrack);
-        }
-      })
-    );
+  const replaceTrackByKind = useCallback(async (kind, track) => {
+    return Promise.allSettled(Object.values(peersRef.current).map(async (pc) => {
+      const media = pc.getTransceivers().find((transceiver) => transceiver.receiver.track.kind === kind);
+      if (media) await media.sender.replaceTrack(track);
+    }));
   }, []);
+
+  useEffect(() => {
+    localTracks.current = {
+      audio: localStream?.getAudioTracks()[0] ?? null,
+      video: localStream?.getVideoTracks()[0] ?? null,
+    };
+    void replaceTrackByKind('audio', localTracks.current.audio);
+    if (!screenTrack.current) void replaceTrackByKind('video', localTracks.current.video);
+  }, [localStream, replaceTrackByKind]);
+
+  const replaceVideoTrack = useCallback((newTrack) => {
+    screenTrack.current = newTrack;
+    return replaceTrackByKind('video', newTrack || localTracks.current.video);
+  }, [replaceTrackByKind]);
 
   return { remoteStreams, replaceVideoTrack, peerConnections: peersRef };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import Editor from '@monaco-editor/react';
+import Editor, { loader } from '@monaco-editor/react';
 import { Play, Loader2, Terminal, Keyboard, CheckCircle2, AlertCircle } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Button from '../ui/Button.jsx';
@@ -24,12 +24,13 @@ function colorForSocketId(socketId) {
   return CURSOR_COLORS[Math.abs(hash) % CURSOR_COLORS.length];
 }
 
-export default function CodeEditor({ socket, roomId, initialCode }) {
+export default function CodeEditor({ socket, roomId, initialCode, initialLanguage, roomReady }) {
   const [code, setCode] = useState(initialCode || '// Start coding together...\n');
-  const [language, setLanguage] = useState('javascript');
+  const [language, setLanguage] = useState(initialLanguage || 'javascript');
   const [output, setOutput] = useState(null);
   const [stdin, setStdin] = useState('');
   const [isRunning, setIsRunning] = useState(false);
+  const [editorStatus, setEditorStatus] = useState('loading');
   const debounceRef = useRef(null);
 
   const editorRef = useRef(null);
@@ -98,7 +99,7 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
     socket.on('code-change', handleRemoteChange);
     socket.on('cursor-change', handleCursorChange);
     socket.on('user-left', handleUserLeft);
-    socket.emit('code-sync-request', { roomId });
+    if (roomReady && socket.connected) socket.emit('code-sync-request', { roomId });
 
     return () => {
       clearTimeout(debounceRef.current);
@@ -107,7 +108,18 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
       socket.off('cursor-change', handleCursorChange);
       socket.off('user-left', handleUserLeft);
     };
-  }, [socket, roomId]);
+  }, [socket, roomId, roomReady]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = setTimeout(() => { if (!cancelled) setEditorStatus('fallback'); }, 4500);
+    loader.init().then(() => {
+      if (!cancelled) setEditorStatus((previous) => previous === 'fallback' ? previous : 'ready');
+    }).catch(() => {
+      if (!cancelled) setEditorStatus('fallback');
+    }).finally(() => clearTimeout(timer));
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, []);
 
   const handleEditorMount = (editor, monaco) => {
     editorRef.current = editor;
@@ -116,7 +128,7 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
     editor.onDidChangeCursorPosition((e) => {
       clearTimeout(cursorThrottleRef.current);
       cursorThrottleRef.current = setTimeout(() => {
-        socket?.emit('cursor-change', { roomId, position: e.position });
+        if (socket?.connected) socket.emit('cursor-change', { roomId, position: e.position });
       }, 80);
     });
   };
@@ -127,7 +139,7 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
       setCode(nextCode);
       clearTimeout(debounceRef.current);
       debounceRef.current = setTimeout(() => {
-        socket?.emit('code-change', { roomId, code: nextCode, language });
+        if (socket?.connected) socket.emit('code-change', { roomId, code: nextCode, language });
       }, 200);
     },
     [socket, roomId, language]
@@ -153,11 +165,13 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
       <div className="flex items-center justify-between border-b border-[#eee4d8] bg-[#fffaf4] px-3 py-2.5">
         <select
           value={language}
+          aria-label="Programming language"
+          disabled={!roomReady}
           onChange={(e) => {
             const nextLanguage = e.target.value;
             setLanguage(nextLanguage);
             setOutput(null);
-            socket?.emit('code-change', { roomId, code, language: nextLanguage });
+            if (socket?.connected) socket.emit('code-change', { roomId, code, language: nextLanguage });
           }}
           className="h-9 rounded-xl border border-[#e8ded2] bg-white px-3 text-xs text-text focus:border-primary focus:outline-none focus:ring-2 focus:ring-[#f45d3e]/10"
         >
@@ -168,13 +182,18 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
           ))}
         </select>
 
-        <Button size="sm" onClick={handleRun} isLoading={isRunning}>
+        <Button size="sm" disabled={!roomReady} onClick={handleRun} isLoading={isRunning}>
           <Play className="h-3.5 w-3.5" /> Run
         </Button>
       </div>
 
-      <div className="flex-1 overflow-hidden">
-        <Editor
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        {editorStatus === 'loading' && <div role="status" className="flex h-full items-center justify-center gap-2 text-sm text-text-muted"><Loader2 className="h-4 w-4 animate-spin"/>Loading editor…</div>}
+        {editorStatus === 'fallback' && <>
+          <p role="status" className="bg-[#fff5dc] px-3 py-1 text-xs text-[#604614]">Using the plain-text editor. Your code still syncs.</p>
+          <textarea aria-label="Shared code editor" spellCheck={false} readOnly={!roomReady} value={code} onChange={(event) => handleChange(event.target.value)} className="min-h-0 flex-1 resize-none bg-[#1e1e1e] p-3 font-mono text-sm text-white focus-visible:outline-2 focus-visible:outline-primary" />
+        </>}
+        {editorStatus === 'ready' && <Editor
           language={language}
           value={code}
           onChange={handleChange}
@@ -183,6 +202,8 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
           loading={<div className="flex h-full items-center justify-center gap-2 text-sm text-text-muted"><Loader2 className="h-4 w-4 animate-spin"/>Loading editor…</div>}
           options={{
             fontSize: 13,
+            ariaLabel: 'Shared code editor',
+            readOnly: !roomReady,
             minimap: { enabled: false },
             padding: { top: 12 },
             scrollBeyondLastLine: false,
@@ -190,7 +211,7 @@ export default function CodeEditor({ socket, roomId, initialCode }) {
             tabSize: 2,
             wordWrap: 'on',
           }}
-        />
+        />}
       </div>
 
       <div className="grid max-h-[42%] min-h-[170px] shrink-0 grid-cols-1 border-t border-[#eee4d8] bg-[#fffaf4] sm:grid-cols-[minmax(130px,.75fr)_minmax(0,1.25fr)]">

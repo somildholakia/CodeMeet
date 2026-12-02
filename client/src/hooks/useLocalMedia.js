@@ -1,60 +1,70 @@
 import { useEffect, useRef, useState } from 'react';
 
-export function useLocalMedia() {
+export function useLocalMedia(enabled) {
   const [stream, setStream] = useState(null);
-  const [isMuted, setIsMuted] = useState(false);
-  const [isCameraOff, setIsCameraOff] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
+  const [isCameraOff, setIsCameraOff] = useState(true);
   const [error, setError] = useState(null);
   const streamRef = useRef(null);
 
   useEffect(() => {
+    if (!enabled) return;
     let cancelled = false;
+    const devices = navigator.mediaDevices;
+    if (!devices?.getUserMedia) {
+      setError('This browser cannot access a camera or microphone.');
+      return;
+    }
 
-    navigator.mediaDevices
-      .getUserMedia({ video: true, audio: true })
-      .catch(async (firstError) => {
+    async function requestMedia() {
+      let mediaStream;
+      let error;
+      for (const constraints of [{ video: true, audio: true }, { video: false, audio: true }, { video: true, audio: false }]) {
+        if (cancelled) return;
         try {
-          return await navigator.mediaDevices.getUserMedia({ video: false, audio: true });
-        } catch (audioError) {
-          try {
-            return await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-          } catch {
-            throw firstError;
-          }
+          mediaStream = await devices.getUserMedia(constraints);
+          break;
+        } catch (reason) {
+          error ||= reason;
+          if (reason?.name === 'NotAllowedError' || reason?.name === 'SecurityError') break;
         }
-      })
-      .then((mediaStream) => {
-        if (cancelled) {
-          mediaStream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = mediaStream;
-        setStream(mediaStream);
-      })
-      .catch((err) => setError(err.message || 'Camera and microphone access is unavailable.'));
+      }
+      if (cancelled) {
+        mediaStream?.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      if (!mediaStream) {
+        setError(error?.message || 'Camera and microphone access is unavailable.');
+        return;
+      }
+      streamRef.current = mediaStream;
+      setStream(mediaStream);
+      setIsMuted(!mediaStream.getAudioTracks().some((track) => track.enabled));
+      setIsCameraOff(!mediaStream.getVideoTracks().some((track) => track.enabled));
+    }
 
+    void requestMedia();
     return () => {
       cancelled = true;
-      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
     };
-  }, []);
+  }, [enabled]);
 
   const toggleMic = () => {
-    if (!streamRef.current) return;
-    const audioTrack = streamRef.current.getAudioTracks()[0];
-    if (audioTrack) {
-      audioTrack.enabled = !audioTrack.enabled;
-      setIsMuted(!audioTrack.enabled);
-    }
+    const track = streamRef.current?.getAudioTracks()[0];
+    if (!track || track.readyState === 'ended') return null;
+    track.enabled = !track.enabled;
+    setIsMuted(!track.enabled);
+    return !track.enabled;
   };
 
   const toggleCamera = () => {
-    if (!streamRef.current) return;
-    const videoTrack = streamRef.current.getVideoTracks()[0];
-    if (videoTrack) {
-      videoTrack.enabled = !videoTrack.enabled;
-      setIsCameraOff(!videoTrack.enabled);
-    }
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') return null;
+    track.enabled = !track.enabled;
+    setIsCameraOff(!track.enabled);
+    return !track.enabled;
   };
 
   return { stream, isMuted, isCameraOff, toggleMic, toggleCamera, error };
